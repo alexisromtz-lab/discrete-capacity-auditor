@@ -1,0 +1,172 @@
+"""Internal falsifier suite. ``python -m discrete_capacity --self-test``.
+
+The reference for the semigroup is an independent brute force (unbounded coin
+reachability plus a running maximum), never the Apery machinery under test: an
+instrument that checks itself against itself measures nothing.
+"""
+
+from __future__ import annotations
+
+import random
+import sys
+from fractions import Fraction
+
+from .absorption import (
+    Appointment,
+    absorption_rate,
+    epsilon_from_observations,
+    zero_wait_slack,
+)
+from .day import actual_residue, recoverable_minutes, structural_floor
+from .design import dominates, measure, verify_collapse
+from .revenue import revenue_max
+from .semigroup import (
+    InvalidInput,
+    apery,
+    dead_gaps,
+    max_representable,
+    normalize,
+    residue,
+    residue_ceiling,
+    shape,
+)
+
+
+def brute(catalog: tuple[int, ...], upto: int) -> list[int]:
+    """Reachability by coin change, then residue as a running remainder. Independent of Apery."""
+    reachable = [False] * (upto + 1)
+    reachable[0] = True
+    for g in range(1, upto + 1):
+        reachable[g] = any(c <= g and reachable[g - c] for c in catalog)
+    out = []
+    last = 0
+    for g in range(upto + 1):
+        if reachable[g]:
+            last = g
+        out.append(g - last)
+    return out
+
+
+def run() -> int:
+    checks = 0
+    failures: list[str] = []
+
+    def check(condition: bool, label: str) -> None:
+        nonlocal checks
+        checks += 1
+        if not condition:
+            failures.append(label)
+
+    # 1. Brute force agreement on 20 random catalogs.
+    rng = random.Random(20261125)
+    for _ in range(20):
+        size = rng.randint(2, 4)
+        catalog = tuple(sorted({rng.randint(4, 90) for _ in range(size)}))
+        if len(catalog) < 2:
+            catalog = tuple(sorted(set(catalog) | {catalog[0] + 7}))
+        expected = brute(catalog, 240)
+        for g, want in enumerate(expected):
+            check(residue(catalog, g) == want, f"brute {catalog} g={g} want {want} got {residue(catalog, g)}")
+
+    # 2. The {30, 45} falsifier: the residue of a 50-minute gap is 5, never 20.
+    c = (30, 45)
+    check(normalize(c)[0] == 15, "{30,45} gcd must be 15")
+    check(residue(c, 50) == 5, "residue({30,45}, 50) must be 5")
+    check(max_representable(c, 50) == 45, "max_representable({30,45}, 50) must be 45")
+    for g in range(15, 30):
+        check(residue(c, g) == g, f"gap {g} must be 100% dead in {{30,45}}")
+    for g in range(30, 301):
+        check(residue(c, g) == g % 15, f"gap {g} must leave exactly g mod 15 in {{30,45}}")
+
+    # 3. Structure of the measured studio catalog {60, 75, 120}.
+    studio = shape((60, 75, 120))
+    check(studio.gcd == 15, "gcd({60,75,120}) must be 15")
+    check(studio.base == (4, 5, 8), "base must be {4,5,8}")
+    check(studio.apery_minutes == (0, 75, 150, 225), "Apery minutes must be (0,75,150,225)")
+    check(studio.frobenius_units == 11, "F({4,5,8}) must be 11")
+    check(studio.conductor_minutes == 180, "conductor must be 180 minutes")
+    check(len(dead_gaps((60, 75, 120), 15, 240)) == 45, "45 dead gap lengths in [15,240]")
+    check(all(g < 60 for g in dead_gaps((60, 75, 120), 15, 240)), "every dead length is below min(C)")
+    check(residue_ceiling((60, 75, 120), 15, 240) == 59, "residue ceiling must be 59")
+
+    # 4. The collapse theorem: adding gcd(C) reaches g mod gcd for every gap.
+    verify_collapse((60, 75, 120), 1440)
+    checks += 1
+    verify_collapse((30, 45), 600)
+    checks += 1
+    check(shape((15, 60, 75, 120)).collapsed, "+15 must collapse the Apery set")
+    check(shape((15, 60, 75, 120)).conductor_minutes == 0, "collapsed conductor must be 0")
+
+    # 5. A lower gcd is not a better result: +20 lowers the floor and loses anyway.
+    day = (50, 35, 20, 110, 25, 45, 70, 15)
+    plus15 = measure((60, 75, 120), day, 15)
+    plus20 = measure((60, 75, 120), day, 20)
+    plus30 = measure((60, 75, 120), day, 30)
+    check(plus20.gcd_after == 5 and plus20.gcd_after < plus15.gcd_after, "+20 must lower the gcd to 5")
+    check(plus20.dead_lengths > plus15.dead_lengths, "+20 must leave more dead lengths than +15")
+    check(plus20.residue_ceiling > plus15.residue_ceiling, "+20 ceiling (19) must exceed +15 ceiling (14)")
+    check(dominates(plus15, plus20), "+15 must dominate +20 on every axis")
+    check(dominates(plus15, plus30), "+15 must dominate +30 on every axis")
+
+    # 6. Day accounting on the declared benchmark day (370 free minutes).
+    check(actual_residue((60, 75, 120), day) == 235, "benchmark actual residue must be 235")
+    check(structural_floor((60, 75, 120), day) == 10, "benchmark floor must be 10")
+    check(recoverable_minutes((60, 75, 120), day) == 225, "benchmark recoverable must be 225")
+    check(actual_residue((15, 60, 75, 120), day) == 40, "collapsed actual residue must be 40")
+    check(recoverable_minutes((15, 60, 75, 120), day) == 30, "collapsed recoverable must be 30")
+    for _ in range(30):
+        gaps = tuple(rng.randint(0, 180) for _ in range(rng.randint(1, 6)))
+        check(recoverable_minutes((60, 75, 120), gaps) >= 0, f"recoverable must be >= 0 for {gaps}")
+
+    # 7. Feasibility and revenue are different questions.
+    promo = [(30, 300), (45, 250)]
+    amount, mix = revenue_max(promo, 50)
+    check(amount == 300 and mix == (30,), "promo: revenue must choose 30, not 45")
+    check(max_representable((30, 45), 50) == 45, "promo: feasibility still fills 45 of 50")
+
+    # 8. Absorption is a rate, and an empty denominator is not a zero.
+    citas = (
+        Appointment(0, 60, ("chair",)),
+        Appointment(60, 120, ("chair",)),
+        Appointment(130, 190, ("chair",)),
+    )
+    check(zero_wait_slack(citas) == 0, "zero-wait slack must be 0 (the second transition is tight)")
+    check(absorption_rate(citas, 10) == (1, 2), "absorption at eps=10 must be 1/2")
+    check(absorption_rate(citas, 11) == (0, 2), "absorption at eps=11 must be 0/2")
+    check(absorption_rate((Appointment(0, 60, ("chair",)),), 5) is None, "one appointment has no transition")
+    check(epsilon_from_observations([]) is None, "no observations is not a zero delay")
+    check(epsilon_from_observations([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 90) == 9, "p90 nearest-rank must be 9")
+
+    # 9. Invalid input is rejected instead of silently rounded.
+    for bad in ([30.0, 45], [0, 30], [], 30, [30, -15], [True, 30]):
+        try:
+            residue(bad, 50)  # type: ignore[arg-type]
+        except InvalidInput:
+            checks += 1
+        else:
+            failures.append(f"catalog {bad!r} should have been rejected")
+    try:
+        residue((30, 45), 50.5)  # type: ignore[arg-type]
+    except InvalidInput:
+        checks += 1
+    else:
+        failures.append("float gap should have been rejected")
+
+    # 10. No floats anywhere in the public surface.
+    check(isinstance(absorption_rate(citas, 10)[0], int), "absorption numerator must be an int")
+    check(isinstance(zero_wait_slack(citas), int), "slack must be an int")
+    check(absorption_rate(citas, 10) is not None, "absorption present")
+
+    if failures:
+        print(f"SELF-TEST FAILED: {len(failures)} of {checks} checks", file=sys.stderr)
+        for item in failures[:20]:
+            print(f"  - {item}", file=sys.stderr)
+        return 2
+
+    print(
+        "SELF-TEST OK: "
+        f"{checks} checks · brute-force agreement on 20 random catalogs · "
+        "residue({30,45},50)==5 · collapse theorem verified over 0..1440 · "
+        "feasibility != revenue · empty denominator is None"
+    )
+    return 0

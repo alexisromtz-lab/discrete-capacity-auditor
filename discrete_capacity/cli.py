@@ -1,0 +1,218 @@
+"""Command line entry point: JSON out, exact integers in, RC 0 / 1 / 2.
+
+Exit codes
+----------
+0  the measurement was produced
+1  the input was rejected (bad catalog, gap, service or percentile)
+2  the self-test failed: the instrument itself is wrong, not the input
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Sequence
+
+from . import (
+    Appointment,
+    InvalidInput,
+    actual_residue,
+    absorption_rate,
+    catalog_key,
+    collapse_duration,
+    day_report,
+    dead_gaps,
+    measure,
+    rank,
+    residue,
+    residue_ceiling,
+    residues,
+    revenue_max,
+    shape,
+    structural_floor,
+)
+from .semigroup import DAY_MINUTES
+
+
+def _catalog(text: str) -> tuple[int, ...]:
+    try:
+        values = [int(part) for part in text.replace(" ", "").split(",") if part]
+    except ValueError:
+        raise InvalidInput(f"catalog is not a list of integers: {text!r}") from None
+    return catalog_key(values)
+
+
+def _ints(text: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(part) for part in text.replace(" ", "").split(",") if part)
+    except ValueError:
+        raise InvalidInput(f"not a list of integers: {text!r}") from None
+
+
+def _services(text: str) -> tuple[tuple[int, int], ...]:
+    pairs = []
+    for chunk in text.replace(" ", "").split(","):
+        if not chunk:
+            continue
+        if ":" not in chunk:
+            raise InvalidInput(f"service must be duration:price, got {chunk!r}")
+        duration, price = chunk.split(":", 1)
+        pairs.append((int(duration), int(price)))
+    if not pairs:
+        raise InvalidInput("no services declared")
+    return tuple(pairs)
+
+
+def _emit(payload: object) -> None:
+    print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False))
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="discrete-capacity-auditor",
+        description="Exact integer capacity audit for appointment businesses.",
+    )
+    parser.add_argument("--self-test", action="store_true", help="run the internal falsifier suite")
+    sub = parser.add_subparsers(dest="command")
+
+    p_shape = sub.add_parser("shape", help="structural invariants of a catalog")
+    p_shape.add_argument("--catalog", required=True)
+
+    p_res = sub.add_parser("residue", help="unsellable minutes of one or more gaps")
+    p_res.add_argument("--catalog", required=True)
+    p_res.add_argument("--gaps", required=True)
+
+    p_day = sub.add_parser("day", help="day-level accounting over a multiset of gaps")
+    p_day.add_argument("--catalog", required=True)
+    p_day.add_argument("--gaps", required=True)
+    p_day.add_argument("--services", default=None, help="duration:price pairs")
+
+    p_rev = sub.add_parser("revenue", help="unbounded integer revenue knapsack")
+    p_rev.add_argument("--services", required=True, help="duration:price pairs")
+    p_rev.add_argument("--capacity", required=True, type=int)
+
+    p_des = sub.add_parser("design", help="which single duration to add, measured")
+    p_des.add_argument("--catalog", required=True)
+    p_des.add_argument("--gaps", required=True)
+    p_des.add_argument("--candidates", required=True)
+
+    p_abs = sub.add_parser("absorb", help="absorption of a delay, from appointment JSON")
+    p_abs.add_argument("--appointments", required=True, help="path to a JSON list")
+    p_abs.add_argument("--epsilon", required=True, type=int)
+    p_abs.add_argument("--close", dest="close_time", type=int, default=0)
+
+    sub.add_parser("selftest", help="same as --self-test")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.self_test or args.command == "selftest":
+        from .selftest import run
+
+        return run()
+
+    if not args.command:
+        parser.print_help()
+        return 1
+
+    try:
+        if args.command == "shape":
+            info = shape(_catalog(args.catalog))
+            _emit(
+                {
+                    "catalog": list(info.catalog),
+                    "gcd": info.gcd,
+                    "base": list(info.base),
+                    "minimum_block": info.minimum_block,
+                    "apery_minutes": list(info.apery_minutes),
+                    "frobenius_units": info.frobenius_units,
+                    "conductor_minutes": info.conductor_minutes,
+                    "collapsed": info.collapsed,
+                }
+            )
+            return 0
+
+        if args.command == "residue":
+            key = _catalog(args.catalog)
+            gaps = _ints(args.gaps)
+            _emit(
+                {
+                    "catalog": list(key),
+                    "gaps": list(gaps),
+                    "residue": [residue(key, g) for g in gaps],
+                    "usable": [g - residue(key, g) for g in gaps],
+                    "table": list(residues(key, min(DAY_MINUTES, max(gaps)))),
+                }
+            )
+            return 0
+
+        if args.command == "day":
+            services = _services(args.services) if args.services else None
+            _emit(day_report(_catalog(args.catalog), _ints(args.gaps), services))
+            return 0
+
+        if args.command == "revenue":
+            amount, mix = revenue_max(_services(args.services), args.capacity)
+            _emit(
+                {
+                    "capacity": args.capacity,
+                    "services": [list(s) for s in _services(args.services)],
+                    "revenue_max": amount,
+                    "mix": list(mix),
+                }
+            )
+            return 0
+
+        if args.command == "design":
+            key = _catalog(args.catalog)
+            gaps = _ints(args.gaps)
+            candidates = [measure(key, gaps, c) for c in _ints(args.candidates) if c not in key]
+            ordered = rank(candidates)
+            _emit(
+                {
+                    "catalog": list(key),
+                    "gcd": shape(key).gcd,
+                    "collapse_duration": collapse_duration(key),
+                    "free_minutes": sum(gaps),
+                    "candidates": [c.as_dict() for c in ordered],
+                }
+            )
+            return 0
+
+        if args.command == "absorb":
+            with open(args.appointments, encoding="utf-8") as handle:
+                raw = json.load(handle)
+            citas = tuple(
+                Appointment(int(item["start"]), int(item["end"]), tuple(item.get("resources", ())))
+                for item in raw
+            )
+            rate = absorption_rate(citas, args.epsilon)
+            _emit(
+                {
+                    "appointments": len(citas),
+                    "epsilon": args.epsilon,
+                    "absorption": (
+                        {"absorbing": rate[0], "total": rate[1]} if rate is not None else None
+                    ),
+                    "absorbs_every_transition": rate is not None and rate[0] == rate[1],
+                    "day_delta": (
+                        args.close_time - max(c.end for c in citas)
+                        if citas and args.close_time
+                        else None
+                    ),
+                }
+            )
+            return 0
+
+        raise InvalidInput(f"unknown command: {args.command}")
+    except InvalidInput as error:
+        print(f"invalid input: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
