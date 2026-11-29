@@ -79,6 +79,15 @@ exact identity `r(g) = g mod 15` from 180 minutes onward. With only 60-minute
 blocks available, any gap of at least 60 sells *something*; the catalog's cost is
 the 59 minutes it cannot fill, not a total dead zone above 60.
 
+The count says even less than that, and the instrument now says so out loud: a
+gap is 100% unsellable exactly when it is shorter than the shortest service, so
+`dead_span(C, low, high) = max(0, min(min(C), high + 1) - low)` — here
+`45 = 60 - 15`, a function of `min(C)` and of the window, never of the rest of the
+catalog. `(60,)` and `(60, 75, 120)` have the same 45 dead lengths. What
+separates them is `phantom_mass`, the unsellable minutes summed over the window.
+The count is an identity; the mass is the measurement, and only the mass may be
+quoted as a finding about a menu.
+
 ## 3. Catalog design, measured (not asserted)
 
 Reference day: eight fragmented gaps, `(50, 35, 20, 110, 25, 45, 70, 15)`, 370
@@ -173,16 +182,17 @@ that is, the instrument is wrong, not the input.
 ## 7. Verification
 
 ```
-python -m discrete_capacity --self-test      # 5179 checks, RC 0
-python -m unittest discover -s tests -t .    # 56 tests
+python -m discrete_capacity --self-test      # 5189 checks, RC 0
+python -m unittest discover -s tests -t .    # 62 tests
 ```
 
 The self-test compares the Apery machinery against an **independent brute force**
 (coin reachability plus a running maximum) over 20 random catalogs, verifies the
 collapse theorem over `0..1440`, and pins the falsifiers named above:
 `r(50, {30,45}) == 5`, `r(g) == g` for `g in [15,29]`, `r(g) == g mod 15` for
-`g >= 30`, feasibility `!=` revenue under a promotion, and `None` (not `0`) for
-an empty transition denominator.
+`g >= 30`, `dead_span` against enumeration on four windows, feasibility `!=`
+revenue under a promotion, and `None` (not `0`) for an empty transition
+denominator.
 
 ## 8. Boundaries
 

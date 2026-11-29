@@ -24,8 +24,10 @@ from .semigroup import (
     InvalidInput,
     apery,
     dead_gaps,
+    dead_span,
     max_representable,
     normalize,
+    phantom_mass,
     residue,
     residue_ceiling,
     shape,
@@ -88,6 +90,20 @@ def run() -> int:
     check(len(dead_gaps((60, 75, 120), 15, 240)) == 45, "45 dead gap lengths in [15,240]")
     check(all(g < 60 for g in dead_gaps((60, 75, 120), 15, 240)), "every dead length is below min(C)")
     check(residue_ceiling((60, 75, 120), 15, 240) == 59, "residue ceiling must be 59")
+
+    # 3b. The dead count is settled by min(C) alone; the mass is the signal.
+    for low, high in ((0, 120), (15, 59), (59, 60), (100, 100), (15, 240)):
+        enumerated = len(dead_gaps((60, 75, 120), low, high))
+        check(
+            dead_span((60, 75, 120), low, high) == enumerated,
+            f"dead_span must match enumeration on [{low}, {high}]",
+        )
+    for other in ((60,), (60, 61), (60, 90, 120), (60, 75)):
+        check(dead_span(other, 15, 240) == 45, f"dead_span({other}) must be 45: min(C) settles it")
+    check(
+        phantom_mass((60,), 15, 240) != phantom_mass((60, 75, 120), 15, 240),
+        "phantom_mass must separate two catalogs that share min(C)",
+    )
 
     # 4. The collapse theorem: adding gcd(C) reaches g mod gcd for every gap.
     verify_collapse((60, 75, 120), 1440)
@@ -167,6 +183,7 @@ def run() -> int:
         "SELF-TEST OK: "
         f"{checks} checks · brute-force agreement on 20 random catalogs · "
         "residue({30,45},50)==5 · collapse theorem verified over 0..1440 · "
+        "dead count is min(C), not the catalog · "
         "feasibility != revenue · empty denominator is None"
     )
     return 0

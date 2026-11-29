@@ -198,6 +198,43 @@ def dead_gaps(catalog: Iterable[int], low: int = 0, high: int = DAY_MINUTES) -> 
     return tuple(g for g in range(low, high + 1) if residue(key, g) == g)
 
 
+def dead_span(catalog: Iterable[int], low: int = 0, high: int = DAY_MINUTES) -> int:
+    """Count of gap lengths in ``[low, high]`` that are 100% unsellable, in closed form.
+
+    A gap admits no service at all exactly when it is shorter than the shortest
+    service, so the dead set is the initial segment ``[low, min(C) - 1]``:
+
+        dead_span(C, low, high) = max(0, min(min(C), high + 1) - low)
+
+    The identity is worth naming because it bounds what the count can mean: it is
+    a function of ``min(C)`` and of the window, never of the rest of the catalog.
+    Two menus that share their shortest service have the same dead count and can
+    still lose very different numbers of minutes; that difference is
+    :func:`phantom_mass`, not this.
+    """
+    _require_int(low, "low")
+    _require_int(high, "high")
+    if low < 0 or high < low:
+        raise InvalidInput(f"invalid range [{low}, {high}]")
+    key = catalog_key(catalog)
+    return max(0, min(key[0], high + 1) - low)
+
+
+def phantom_mass(catalog: Iterable[int], low: int = 0, high: int = DAY_MINUTES) -> int:
+    """Unsellable minutes summed over every gap length in ``[low, high]``.
+
+    This is the catalog-sensitive half of the same picture: the dead count is
+    settled by ``min(C)`` alone, while the mass accumulates the minutes that
+    survive *below the next service* and therefore depends on the whole Apery set.
+    """
+    _require_int(low, "low")
+    _require_int(high, "high")
+    if low < 0 or high < low:
+        raise InvalidInput(f"invalid range [{low}, {high}]")
+    key = catalog_key(catalog)
+    return sum(residue(key, g) for g in range(low, high + 1))
+
+
 def residue_ceiling(catalog: Iterable[int], low: int = 0, high: int = DAY_MINUTES) -> int:
     """Largest residue found in ``[low, high]``: the worst single gap of that range."""
     _require_int(low, "low")
