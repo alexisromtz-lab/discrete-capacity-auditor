@@ -32,6 +32,7 @@ from . import (
     shape,
     structural_floor,
 )
+from .report import render_html
 from .semigroup import DAY_MINUTES
 
 
@@ -96,6 +97,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_des.add_argument("--catalog", required=True)
     p_des.add_argument("--gaps", required=True)
     p_des.add_argument("--candidates", required=True)
+
+    p_rep = sub.add_parser("report", help="one-page HTML audit (deterministic, no network)")
+    p_rep.add_argument("--catalog", required=True)
+    p_rep.add_argument("--gaps", required=True)
+    p_rep.add_argument("--services", default=None, help="duration:price pairs")
+    p_rep.add_argument("--candidates", default="", help="durations a menu could add")
+    p_rep.add_argument("--currency", default="MXN")
+    p_rep.add_argument("--title", default="Auditoría de capacidad")
+    p_rep.add_argument("--out", default=None, help="write to this path instead of stdout")
 
     p_abs = sub.add_parser("absorb", help="absorption of a delay, from appointment JSON")
     p_abs.add_argument("--appointments", required=True, help="path to a JSON list")
@@ -181,6 +191,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "candidates": [c.as_dict() for c in ordered],
                 }
             )
+            return 0
+
+        if args.command == "report":
+            page = render_html(
+                _catalog(args.catalog),
+                _ints(args.gaps),
+                _services(args.services) if args.services else None,
+                _ints(args.candidates) if args.candidates else (),
+                currency=args.currency,
+                title=args.title,
+            )
+            if args.out:
+                with open(args.out, "w", encoding="utf-8") as handle:
+                    handle.write(page)
+                _emit({"out": args.out, "bytes": len(page.encode("utf-8"))})
+            else:
+                sys.stdout.write(page)
             return 0
 
         if args.command == "absorb":

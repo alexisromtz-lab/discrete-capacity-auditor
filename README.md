@@ -172,18 +172,35 @@ discrete-capacity-auditor day     --catalog 60,75,120 --gaps 50,35,20,110,25,45,
 discrete-capacity-auditor revenue --services 60:600,75:750,120:1200 --capacity 370
 discrete-capacity-auditor design  --catalog 60,75,120 --gaps 50,35,20,110,25,45,70,15 --candidates 15,20,30,45
 discrete-capacity-auditor absorb  --appointments day.json --epsilon 10 --close 600
+discrete-capacity-auditor report  --catalog 60,75,120 --gaps 50,35,20,110,25,45,70,15 \
+                                  --services 60:600,75:750,120:1200,15:250 \
+                                  --candidates 15,20,30,45,90 --out audit.html
 discrete-capacity-auditor --self-test
 ```
 
-All commands emit JSON. Exit codes: `0` measurement produced, `1` input
-rejected (bad catalog, gap, service or percentile), `2` the self-test failed —
-that is, the instrument is wrong, not the input.
+All commands emit JSON except `report`, which writes one HTML document — to
+stdout, or to `--out`. Exit codes: `0` measurement produced, `1` input rejected
+(bad catalog, gap, service or percentile), `2` the self-test failed — that is, the
+instrument is wrong, not the input.
+
+### The report is a document, not a second engine
+
+`report` renders the measurement as a single inert HTML page: no script, no
+network, no clock. It is a pure function of its arguments, so the same inputs
+produce the same bytes and a delivered audit can be filed by its blob. Every
+figure on the page comes from the modules above; nothing is re-derived.
+
+One rule of the page is worth naming, because it is the difference between an
+audit and a pitch: a tariff sheet may quote durations the menu does not sell yet,
+and those are *candidates*. Today's revenue counts only the durations actually
+offered, and a candidate without a price is printed as **`NO_COTIZADO`** rather
+than estimated.
 
 ## 7. Verification
 
 ```
 python -m discrete_capacity --self-test      # 5189 checks, RC 0
-python -m unittest discover -s tests -t .    # 62 tests
+python -m unittest discover -s tests -t .    # 70 tests
 ```
 
 The self-test compares the Apery machinery against an **independent brute force**
@@ -193,6 +210,10 @@ collapse theorem over `0..1440`, and pins the falsifiers named above:
 `g >= 30`, `dead_span` against enumeration on four windows, feasibility `!=`
 revenue under a promotion, and `None` (not `0`) for an empty transition
 denominator.
+
+The report has its own file because it makes a promise the engine does not: same
+inputs, same bytes, no script in the output, and today's revenue computed only
+from durations the menu actually sells.
 
 ## 8. Boundaries
 

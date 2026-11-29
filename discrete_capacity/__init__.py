@@ -37,6 +37,7 @@ from .revenue import (
     revenue_per_minute,
     revenue_table,
 )
+from .report import render_html
 from .semigroup import (
     DAY_MINUTES,
     InvalidInput,
@@ -83,6 +84,7 @@ __all__ = [
     "ranked",
     "recoverable_minutes",
     "relative_absorption",
+    "render_html",
     "residue",
     "residue_ceiling",
     "residues",
