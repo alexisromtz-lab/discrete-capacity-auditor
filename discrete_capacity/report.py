@@ -19,6 +19,7 @@ from typing import Iterable, Sequence
 from .day import _gaps as validated_gaps
 from .day import actual_residue, compact_minutes, compact_revenue, structural_floor
 from .design import measure, rank
+from .ingest import Receipt
 from .revenue import revenue_max
 from .semigroup import (
     DAY_MINUTES,
@@ -86,6 +87,34 @@ def _money(amount: int, currency: str) -> str:
     return f"{amount:,} {currency}".replace(",", " ")
 
 
+
+def _receipt_note(ingest: Sequence[Receipt]) -> str:
+    """One line per sheet: rows read = active + cancelled, and what stayed unpriced.
+
+    The identity is printed even when the third term is zero: a printed zero is the
+    evidence that cancellations were looked for, not that the column was ignored.
+    """
+    if not ingest:
+        return ""
+    def counted(count: int, singular: str, plural: str) -> str:
+        return f"{count} {singular if count == 1 else plural}"
+
+    parts = []
+    for receipt in ingest:
+        text = (
+            f"<b>{html.escape(receipt.source)}</b>: "
+            f"{counted(receipt.rows_read, 'fila leída', 'filas leídas')} = "
+            f"{counted(receipt.rows_active, 'activa', 'activas')} + "
+            f"{counted(receipt.rows_cancelled, 'cancelada', 'canceladas')}"
+        )
+        if receipt.rows_cancelled:
+            text += " (liberadas)"
+        if receipt.rows_unpriced:
+            text += f" · {receipt.rows_unpriced} sin tarifa, quedan NO_COTIZADO"
+        parts.append(text)
+    return '<p class="legend">Recibo de ingesta · ' + " · ".join(parts) + "</p>"
+
+
 def _day_revenue(services: Iterable[tuple[int, int]], gaps: Sequence[int]) -> int:
     """Exact per-gap integer knapsack: every gap sells whatever fits inside it."""
     return sum(revenue_max(services, g)[0] for g in gaps)
@@ -99,6 +128,7 @@ def render_html(
     currency: str = "MXN",
     title: str = "Auditoría de capacidad",
     days: Sequence[Sequence[int]] | None = None,
+    ingest: Sequence[Receipt] = (),
 ) -> str:
     """Render the whole audit as one inert HTML document (no script, no network).
 
@@ -106,6 +136,11 @@ def render_html(
     inside a day, so the day grouping is part of the measurement, not a display
     detail: merging Monday and Tuesday into one contiguous pool would publish a
     bound for a business that cannot exist. One undivided list is one day.
+
+    ``ingest`` is the receipt of the sheets the numbers came from: how many rows
+    were read, how many blocked a minute, how many were released as cancelled.
+    A report that hides which rows it ignored cannot be checked against the export
+    the owner sent.
     """
     key = catalog_key(catalog)
     values = validated_gaps(gaps)
@@ -168,6 +203,7 @@ def render_html(
         else '<p class="legend">Sin duraciones candidatas declaradas.</p>'
     )
 
+    ingest_note = _receipt_note(ingest)
     live_tenths = _tenths(sellable, total)
     dead_tenths = 1000 - live_tenths
     scope = (
@@ -256,7 +292,7 @@ def render_html(
 <p class="sub">Catálogo <b>{', '.join(str(c) for c in key)} min</b> · mínimo del catálogo
 <b>{info.minimum_block} min</b> · <b>{total} min</b> libres en <b>{len(values)}</b> huecos
 · <b>{len(declared)}</b> jornada{'s' if len(declared) != 1 else ''}</p>
-</header>
+{ingest_note}</header>
 
 <section class="grid">
 <div class="card cyan"><p class="k">Vendible hoy</p>

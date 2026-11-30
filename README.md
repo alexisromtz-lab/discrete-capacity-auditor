@@ -214,10 +214,9 @@ flat list of gaps is one declared day.
 |---|---|---|
 | menu | `duracion_min`, `precio` | `servicio` |
 | agenda, free spans | `gap_min` | `fecha` |
-| agenda, appointments | `inicio`, `fin` | `fecha`, `apertura`, `cierre` |
+| agenda, appointments | `inicio`, `fin` | `fecha`, `apertura`, `cierre`, `estado` |
 
-English headers (`duration_min`, `price`, `gap`, `start`, `end`, `date`, `open`,
-`close`) are read too. Semantics that are decisions, not conveniences:
+Semantics that are decisions, not conveniences:
 
 * **A blank price is `NO_COTIZADO`.** The duration stays in the catalog because
   it is bookable; it carries no rate, so the revenue layer never learns a number
@@ -242,6 +241,52 @@ English headers (`duration_min`, `price`, `gap`, `start`, `end`, `date`, `open`,
   rejected rather than silently repaired.
 * A day with no free minute is reported as `(0,)`: a full day is a fact, and the
   residue of nothing is zero.
+
+### Real exports, not the export you wish you had
+
+An owner does not hand over a clean sheet. They hand over what Excel, AgendaPro,
+Fresha, Booksy or Google Calendar produced, and every one of those writes a
+slightly different file. The reader normalises deterministically, with the
+standard library only, and refuses what it cannot read rather than guessing:
+
+* **Encoding and delimiter.** Files are read as `utf-8-sig`, so the BOM Excel
+  writes never lands in the first header. The delimiter is sniffed between `,`
+  and `;` **on the header line only**, so a rate written `$1,200.00` in a data row
+  can never be mistaken for a separator.
+* **Header aliases**, case-insensitive and accent-insensitive (`Duración Mín.`,
+  `duracion`, `duration`, `minutos` all name the same column): menu
+  `servicio|service|nombre|name`, `duracion_min|duracion|duration|minutos|min`,
+  `precio|tarifa|price|costo|importe|rate`; agenda
+  `fecha|date|dia`, `inicio|hora_inicio|start|start_time`,
+  `fin|hora_fin|end|end_time`, `estado|status`.
+* **Rates as people write them.** `$1,200.00 MXN`, `600 MXN`, `1 200.00` and
+  `1200` are the same integer. `N/A`, `-`, `—` and an empty cell stay
+  `NO_COTIZADO`; nothing is imputed. A negative rate is rejected.
+* **Clocks as people write them.** `8:00`, `08:00:00`, `8:00 a.m.` and `02:30 PM`
+  all normalise to minutes after midnight; `12:00 AM` is 0 and `12:30 PM` is 750.
+  An inverted interval or an unreadable cell rejects the **file**, naming the
+  line (`row 4: ...`), instead of silently shrinking the day.
+* **`Cancelada` is a fact, not a booking.** A row whose `estado` is
+  `cancelada|cancelled|no_show|no-show` still has to be a valid interval, but it
+  **frees** its span: a cancelled appointment is not occupied time. Dropping the
+  row would hide the same minutes; keeping it as busy would hide real capacity.
+  It is counted apart, so nothing is lost in either direction.
+
+### The receipt: conservation of rows
+
+Every sheet read publishes a receipt, on the page and in `--json`:
+
+```
+Recibo de ingesta · menu.csv: 3 filas leídas = 3 activas + 0 canceladas
+                  · agenda.csv: 12 filas leídas = 10 activas + 2 canceladas
+```
+
+The identity `filas_leídas == filas_activas + filas_canceladas` is enforced in
+the `Receipt` itself, not in the report: a row that vanishes — swallowed by a
+dialect, skipped by a blank line handler, lost by a status branch — breaks the
+identity and raises `InvalidInput`. Blank lines are not counted because they are
+not rows. This is what makes the reader auditable: the numbers on the page can be
+traced back to the file the owner sent.
 
 A malformed sheet is a rejected *input* (RC 1). RC 2 stays reserved for the
 instrument contradicting itself.
@@ -281,8 +326,8 @@ than estimated.
 ## 7. Verification
 
 ```
-python -m discrete_capacity --self-test      # 5601 checks, RC 0
-python -m unittest discover -s tests -t .    # 102 tests
+python -m discrete_capacity --self-test      # 5610 checks, RC 0
+python -m unittest discover -s tests -t .    # 125 tests
 ```
 
 The self-test compares the Apery machinery against an **independent brute force**
@@ -292,7 +337,9 @@ collapse theorem over `0..1440`, and pins the falsifiers named above:
 `g >= 30`, `dead_span` against enumeration on four windows, feasibility `!=`
 revenue under a promotion, and `None` (not `0`) for an empty transition
 denominator. It also pins the sheet readers (a blank rate stays unpriced, a
-fractional rate is refused) and the compaction bound (`>= 0` for minutes and for
+fractional rate is refused, an `es-MX` sheet with a BOM and `;` reads the same
+menu, a cancelled row releases its span and balances the receipt, an inverted
+interval is rejected by line) and the compaction bound (`>= 0` for minutes and for
 money over 200 random agendas, and days never merged).
 
 The report has its own file because it makes a promise the engine does not: same

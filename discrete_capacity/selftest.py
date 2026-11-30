@@ -237,6 +237,50 @@ def run() -> int:
         before, after = compact_revenue(((60, 600), (75, 750), (120, 1200)), agenda_days)
         check(after >= before, f"compaction must never lose money for {agenda_days}")
 
+    # 13. The six real dialects: the receipt balances and a cancelled appointment frees its span.
+    with tempfile.TemporaryDirectory() as tmp:
+        es_mx = Path(tmp) / "menu.csv"
+        es_mx.write_text(
+            "Servicio;Duraci\u00f3n M\u00edn.;Precio\n"
+            'P\u00e1del 60;60;"$1,200.00 MXN"\n'
+            "P\u00e1del 90;90;N/A\n",
+            encoding="utf-8-sig",
+        )
+        dialect = read_menu(es_mx)
+        check(dialect.catalog == (60, 90), "a semicolon sheet with a BOM is the same menu")
+        check(dialect.prices == ((60, 1200),), "a currency-formatted rate must parse to an integer")
+        check(dialect.unpriced == (90,), "N/A is an absent rate, not a zero")
+        check(
+            dialect.receipt.rows_read == dialect.receipt.rows_active + dialect.receipt.rows_cancelled,
+            "the menu receipt must balance",
+        )
+
+        cancels = Path(tmp) / "agenda.csv"
+        cancels.write_text(
+            "Fecha,Inicio,Fin,Estado\n"
+            "2026-11-24,09:00,10:00,Confirmada\n"
+            "2026-11-24,10:00,11:00,Cancelada\n"
+            "2026-11-24,11:00 a.m.,12:00 p.m.,No-show\n",
+            encoding="utf-8",
+        )
+        released = read_agenda(cancels, "09:00", "12:00")
+        check(released.days == ((0, 120),), "cancelled and no-show rows must release their span")
+        check(released.receipt.rows_cancelled == 2, "released rows must be counted, not dropped")
+        check(
+            released.receipt.rows_read
+            == released.receipt.rows_active + released.receipt.rows_cancelled,
+            "the agenda receipt must balance",
+        )
+        paper = Path(tmp) / "broken.csv"
+        paper.write_text("Fecha,Inicio,Fin\n2026-11-24,12:00,11:00\n", encoding="utf-8")
+        try:
+            read_agenda(paper, "09:00", "20:00")
+        except InvalidInput as error:
+            checks += 1
+            check("row 2" in str(error), "a corrupt row must be named by its line")
+        else:
+            failures.append("an inverted interval must be rejected, not absorbed")
+
     if failures:
         print(f"SELF-TEST FAILED: {len(failures)} of {checks} checks", file=sys.stderr)
         for item in failures[:20]:
@@ -249,6 +293,7 @@ def run() -> int:
         "residue({30,45},50)==5 · collapse theorem verified over 0..1440 · "
         "dead count is min(C), not the catalog · "
         "feasibility != revenue · empty denominator is None · "
-        "blank rate stays unpriced · compaction bounded per day, never negative"
+        "blank rate stays unpriced · compaction bounded per day, never negative · "
+        "es-MX sheet reads, cancelled rows release their span"
     )
     return 0
