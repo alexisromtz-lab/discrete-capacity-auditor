@@ -35,7 +35,7 @@ from . import (
     shape,
     structural_floor,
 )
-from .ingest import read_agenda, read_menu
+from .ingest import Receipt, read_agenda, read_menu
 from .report import render_html
 from .semigroup import DAY_MINUTES
 
@@ -69,7 +69,9 @@ def _services(text: str) -> tuple[tuple[int, int], ...]:
     return tuple(pairs)
 
 
-def _resolve_menu(args: argparse.Namespace) -> tuple[tuple[int, ...], tuple[tuple[int, int], ...]]:
+def _resolve_menu(
+    args: argparse.Namespace,
+) -> tuple[tuple[int, ...], tuple[tuple[int, int], ...], tuple[Receipt, ...]]:
     """Catalog and quoted prices, from a sheet and/or the manual flags.
 
     ``--catalog`` wins over the sheet for the durations, but may not add a
@@ -97,19 +99,23 @@ def _resolve_menu(args: argparse.Namespace) -> tuple[tuple[int, ...], tuple[tupl
     sheet = dict(menu.prices) if menu is not None else {}
     if args.services:
         sheet.update(dict(_services(args.services)))
-    return catalog, tuple(sorted(sheet.items()))
+    receipts = (menu.receipt,) if menu is not None and menu.receipt is not None else ()
+    return catalog, tuple(sorted(sheet.items())), receipts
 
 
-def _resolve_agenda(args: argparse.Namespace) -> tuple[tuple[int, ...], tuple[tuple[int, ...], ...]]:
+def _resolve_agenda(
+    args: argparse.Namespace,
+) -> tuple[tuple[int, ...], tuple[tuple[int, ...], ...], tuple[Receipt, ...]]:
     """Free gaps and their day grouping: one agenda, declared once."""
     if args.agenda and args.gaps:
         raise InvalidInput("declare --gaps or --agenda, not both: one agenda, one subject")
     if args.agenda:
         agenda = read_agenda(args.agenda, args.open_time, args.close_time)
-        return agenda.gaps, agenda.days
+        receipts = (agenda.receipt,) if agenda.receipt is not None else ()
+        return agenda.gaps, agenda.days, receipts
     if args.gaps:
         gaps = _ints(args.gaps)
-        return gaps, (gaps,)
+        return gaps, (gaps,), ()
     raise InvalidInput("declare --gaps or --agenda: there is no day to audit")
 
 
@@ -217,9 +223,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "day":
-            catalog, prices = _resolve_menu(args)
-            gaps, days = _resolve_agenda(args)
-            _emit(day_report(catalog, gaps, prices or None, days))
+            catalog, prices, menu_receipts = _resolve_menu(args)
+            gaps, days, agenda_receipts = _resolve_agenda(args)
+            payload = day_report(catalog, gaps, prices or None, days)
+            receipts = menu_receipts + agenda_receipts
+            if receipts:
+                payload["ingest"] = [receipt.as_dict() for receipt in receipts]
+            _emit(payload)
             return 0
 
         if args.command == "revenue":
@@ -251,8 +261,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "report":
-            catalog, prices = _resolve_menu(args)
-            gaps, days = _resolve_agenda(args)
+            catalog, prices, menu_receipts = _resolve_menu(args)
+            gaps, days, agenda_receipts = _resolve_agenda(args)
+            receipts = menu_receipts + agenda_receipts
             page = render_html(
                 catalog,
                 gaps,
@@ -261,11 +272,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 currency=args.currency,
                 title=args.title,
                 days=days,
+                ingest=receipts,
             )
             if args.out:
                 with open(args.out, "w", encoding="utf-8") as handle:
                     handle.write(page)
-                _emit({"out": args.out, "bytes": len(page.encode("utf-8"))})
+                summary: dict[str, object] = {"out": args.out, "bytes": len(page.encode("utf-8"))}
+                if receipts:
+                    summary["ingest"] = [receipt.as_dict() for receipt in receipts]
+                _emit(summary)
             else:
                 sys.stdout.write(page)
             return 0

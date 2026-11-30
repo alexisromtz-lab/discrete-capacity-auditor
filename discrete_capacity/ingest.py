@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import csv
 import json
-from dataclasses import dataclass
+import re
+import unicodedata
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .revenue import clean_services
@@ -26,14 +28,58 @@ from .semigroup import InvalidInput, catalog_key
 
 _MISSING = object()
 
-_DURATION_KEYS = ("duracion_min", "duracion", "duration_min", "duration", "minutos")
-_PRICE_KEYS = ("precio", "price", "tarifa")
-_GAP_KEYS = ("gap_min", "hueco_min", "hueco", "gap", "minutos_libres")
-_DATE_KEYS = ("fecha", "date", "dia")
-_START_KEYS = ("inicio", "start", "entrada")
-_END_KEYS = ("fin", "end", "salida")
-_OPEN_KEYS = ("apertura", "open", "abre")
-_CLOSE_KEYS = ("cierre", "close", "cierra")
+_DURATION_KEYS = (
+    "duracion_min",
+    "duracion",
+    "duration_min",
+    "duration",
+    "minutos",
+    "minutos_duracion",
+)
+_PRICE_KEYS = ("precio", "price", "tarifa", "costo", "cost", "importe", "rate")
+_GAP_KEYS = ("gap_min", "hueco_min", "hueco", "gap", "minutos_libres", "free_min")
+_DATE_KEYS = ("fecha", "date", "dia", "day")
+_START_KEYS = ("inicio", "hora_inicio", "start", "start_time", "entrada", "desde")
+_END_KEYS = ("fin", "hora_fin", "end", "end_time", "salida", "hasta")
+_OPEN_KEYS = ("apertura", "open", "abre", "hora_apertura")
+_CLOSE_KEYS = ("cierre", "close", "cierra", "hora_cierre")
+_STATUS_KEYS = ("estado", "status", "state", "situacion")
+# A cancelled appointment is not a booked minute: it frees the span it would have
+# occupied and is counted apart, never dropped in silence.
+_CANCELLED = frozenset(
+    {
+        "cancelada",
+        "cancelado",
+        "cancelled",
+        "canceled",
+        "cancel",
+        "no_show",
+        "no_show_up",
+        "noshow",
+        "no_asistio",
+        "ausente",
+    }
+)
+
+_SEPARATORS = (",", ";")
+_THOUSANDS = re.compile(r"^\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
+_CLOCK = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$")
+_MERIDIEM = re.compile(r"^(.*?)\s*(a\.?\s*m\.?|p\.?\s*m\.?)$", re.IGNORECASE)
+
+
+def _fold(text: str) -> str:
+    """Header/value key: lower case, no accents, no punctuation, single underscores.
+
+    ``Duración Mín.`` and ``duracion_min`` are the same column; an export that
+    writes its headers in Spanish with accents cannot be a different file from the
+    one that writes them in English without them.
+    """
+    plain = "".join(
+        char
+        for char in unicodedata.normalize("NFD", text)
+        if not unicodedata.combining(char)
+    )
+    return re.sub(r"[^a-z0-9]+", "_", plain.strip().lower()).strip("_")
 
 
 def _norm(row: dict) -> dict[str, object]:
@@ -42,7 +88,7 @@ def _norm(row: dict) -> dict[str, object]:
     for key, value in row.items():
         if key is None:
             continue
-        name = str(key).strip().lower()
+        name = _fold(str(key))
         if isinstance(value, str):
             text = value.strip()
             if text:
@@ -93,8 +139,34 @@ def _int(value: object, label: str) -> int:
         raise InvalidInput(f"{label} is not an integer: {value!r}") from None
 
 
+_NO_RATE = frozenset(
+    {"n_a", "na", "no_cotizado", "sin_tarifa", "sin_precio", "null", "none", "pendiente"}
+)
+
+
+def _money(value: object, label: str) -> int | None:
+    """An exact integer amount, or ``None`` when the cell declares no rate at all.
+
+    ``"$1,200.00"`` and ``"600 MXN"`` are the same number; ``"N/A"`` and ``"-"``
+    are the same absence. The absence is returned as ``None`` so the caller can
+    print NO_COTIZADO: a zero here would be a price the owner never quoted.
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text in {"-", "\u2013", "\u2014"} or _fold(text) in _NO_RATE:
+            return None
+        cleaned = re.sub(r"[^0-9.,+\-]", "", text)
+        if not cleaned:
+            return None
+        # es-MX writes thousands with a comma; a decimal comma is refused below
+        # rather than guessed, because guessing a price is the one thing this file
+        # must never do.
+        value = re.sub(r"(?<=\d),(?=\d{3}\b)", "", cleaned)
+    return _int(value, label)
+
+
 def clock(value: object, label: str) -> int:
-    """Minutes from midnight: ``"09:30"`` -> 570, ``570`` -> 570. No timezone, no clock."""
+    """Minutes from midnight: ``"09:30"``, ``"9:30 AM"``, ``"14:30:00"``, ``570``."""
     if isinstance(value, int) and not isinstance(value, bool):
         if value < 0:
             raise InvalidInput(f"{label} must not be negative: {value}")
@@ -102,29 +174,90 @@ def clock(value: object, label: str) -> int:
     if not isinstance(value, str):
         raise InvalidInput(f"{label} must be HH:MM or minutes from midnight, got {value!r}")
     text = value.strip()
+    meridiem = _MERIDIEM.match(text)
+    evening = morning = False
+    if meridiem:
+        text = meridiem.group(1).strip()
+        evening = meridiem.group(2).lower().startswith("p")
+        morning = not evening
+    elif text.upper().endswith(("AM", "PM")):
+        evening = text.upper().endswith("PM")
+        morning = not evening
+        text = text[:-2].strip()
     if ":" not in text:
+        if morning or evening:
+            raise InvalidInput(f"{label} mixes AM/PM with a bare number: {value!r}")
         return _int(text, label)
-    hours, _, minutes = text.partition(":")
+    if not _CLOCK.match(text):
+        # HH:MM with optional seconds, both zero-padded: "9:5:0" is not a time a
+        # calendar writes, and guessing which field was dropped invents an hour.
+        raise InvalidInput(f"{label} is not a valid HH:MM time: {value!r}")
+    hours, minutes = text.split(":")[:2]
     h = _int(hours, f"{label} hours")
     m = _int(minutes, f"{label} minutes")
-    if h < 0 or not 0 <= m < 60:
+    if not 0 <= m < 60:
         raise InvalidInput(f"{label} is not a valid HH:MM time: {value!r}")
+    if evening and h < 12:
+        h += 12
+    elif morning and h == 12:
+        h = 0
+    if h < 0:
+        raise InvalidInput(f"{label} must not be negative: {value!r}")
     return h * 60 + m
 
 
-def _records(path: Path) -> list[dict[str, object]]:
-    """Rows of one CSV or JSON file, headers normalised. The only file reader here."""
+def _delimiter(header: str) -> str:
+    """The one separator the header declares. Commas in ``$1,200.00`` never reach here.
+
+    Only the header row is sniffed, and only between ``,`` and ``;``: an es-MX
+    export that writes ``Servicio;Duraci\u00f3n;Precio`` and an international one that
+    writes ``service,duration,price`` are the same sheet in two dialects. A tie
+    (a single column) goes to ``,`` so the error names a missing column, not a
+    mysterious delimiter.
+    """
+    counts = {}
+    for candidate in _SEPARATORS:
+        try:
+            counts[candidate] = len(next(csv.reader([header], delimiter=candidate)))
+        except csv.Error:  # pragma: no cover - csv only raises on absurd quoting
+            counts[candidate] = 0
+    return max(_SEPARATORS, key=lambda candidate: (counts[candidate], candidate == ","))
+
+
+def _records(path: Path) -> list[tuple[int, dict[str, object]]]:
+    """``(line, row)`` of one CSV or JSON file, headers normalised. The only file reader here.
+
+    The line number is the file's own (``csv`` counts the physical line, so a value
+    wrapped in quotes still reports where it starts), which is what makes RC 1
+    actionable on a 300-row export.
+    """
     if not path.is_file():
         raise InvalidInput(f"{path}: no such file")
     suffix = path.suffix.lower()
     if suffix == ".csv":
         with path.open(encoding="utf-8-sig", newline="") as handle:
-            reader = csv.DictReader(handle)
+            header = handle.readline()
+            if not header.strip():
+                raise InvalidInput(f"{path}: the sheet has no header row")
+            handle.seek(0)
+            reader = csv.DictReader(handle, delimiter=_delimiter(header))
             if not reader.fieldnames:
                 raise InvalidInput(f"{path}: the sheet has no header row")
-            return [_norm(row) for row in reader]
+            rows: list[tuple[int, dict[str, object]]] = []
+            for row in reader:
+                extra = row.pop(None, None)  # type: ignore[arg-type]
+                if extra and any(str(cell).strip() for cell in extra):
+                    raise InvalidInput(
+                        f"{path}:row {reader.line_num}: more cells than the header declares "
+                        f"({len(reader.fieldnames)}); the delimiter may be wrong or an amount "
+                        "may need quoting"
+                    )
+                normalised = _norm(row)
+                if normalised:
+                    rows.append((reader.line_num, normalised))
+            return rows
     if suffix == ".json":
-        with path.open(encoding="utf-8") as handle:
+        with path.open(encoding="utf-8-sig") as handle:
             try:
                 payload = json.load(handle)
             except json.JSONDecodeError as error:
@@ -141,12 +274,49 @@ def _records(path: Path) -> list[dict[str, object]]:
         if not isinstance(payload, list):
             raise InvalidInput(f"{path}: expected a list of records, got {type(payload).__name__}")
         rows = []
-        for item in payload:
+        for index, item in enumerate(payload, start=1):
             if not isinstance(item, dict):
-                raise InvalidInput(f"{path}: every record must be an object, got {item!r}")
-            rows.append(_norm(item))
+                raise InvalidInput(f"{path}:row {index}: every record must be an object, got {item!r}")
+            normalised = _norm(item)
+            if normalised:
+                rows.append((index, normalised))
         return rows
     raise InvalidInput(f"{path}: expected a .csv or .json sheet, got {suffix or 'no extension'}")
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """What the sheet claimed, and what the reader did with each row.
+
+    The identity ``rows_read == rows_active + rows_cancelled`` is the whole point:
+    a row that is neither used nor declared cancelled has vanished, and a reader
+    that loses rows in silence shrinks the free time it publishes.
+    """
+
+    source: str
+    kind: str
+    rows_read: int
+    rows_active: int
+    rows_cancelled: int = 0
+    rows_unpriced: int = 0
+
+    def __post_init__(self) -> None:
+        if self.rows_read != self.rows_active + self.rows_cancelled:
+            raise InvalidInput(
+                f"{self.source}: the ingest receipt does not balance - {self.rows_read} rows "
+                f"read, {self.rows_active} active, {self.rows_cancelled} cancelled: "
+                "a row was neither used nor declared"
+            )
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "source": self.source,
+            "kind": self.kind,
+            "rows_read": self.rows_read,
+            "rows_active": self.rows_active,
+            "rows_cancelled_released": self.rows_cancelled,
+            "rows_unpriced": self.rows_unpriced,
+        }
 
 
 @dataclass(frozen=True)
@@ -161,6 +331,9 @@ class Menu:
     catalog: tuple[int, ...]
     prices: tuple[tuple[int, int], ...]
     unpriced: tuple[int, ...]
+    # The receipt describes the file, not the measurement: two exports of the same
+    # menu are the same menu.
+    receipt: Receipt | None = field(default=None, compare=False)
 
     @property
     def price_map(self) -> dict[int, int]:
@@ -177,16 +350,16 @@ def read_menu(path: str | Path) -> Menu:
     quotes: list[tuple[int, int]] = []
     unpriced: list[int] = []
     seen: dict[int, int] = {}
-    for index, row in enumerate(rows, start=2):
-        where = f"{source}:row {index}"
+    for line, row in rows:
+        where = f"{source}:row {line}"
         duration = _int(_field(row, _DURATION_KEYS, f"{where} duration"), f"{where} duracion_min")
         if duration <= 0:
             raise InvalidInput(f"{where}: non-positive duration {duration}")
         raw_price = _field(row, _PRICE_KEYS, f"{where} price", required=False)
-        if raw_price is _MISSING:
+        price = None if raw_price is _MISSING else _money(raw_price, f"{where} precio")
+        if price is None:
             unpriced.append(duration)
         else:
-            price = _int(raw_price, f"{where} precio")
             if price < 0:
                 raise InvalidInput(f"{where}: negative price {price}")
             if duration in seen and seen[duration] != price:
@@ -199,7 +372,19 @@ def read_menu(path: str | Path) -> Menu:
         durations.append(duration)
     catalog = catalog_key(durations)
     prices = clean_services(quotes) if quotes else ()
-    return Menu(catalog=catalog, prices=prices, unpriced=tuple(sorted(set(unpriced))))
+    receipt = Receipt(
+        source=source.name,
+        kind="menu",
+        rows_read=len(rows),
+        rows_active=len(rows),
+        rows_unpriced=len(unpriced),
+    )
+    return Menu(
+        catalog=catalog,
+        prices=prices,
+        unpriced=tuple(sorted(set(unpriced))),
+        receipt=receipt,
+    )
 
 
 @dataclass(frozen=True)
@@ -208,6 +393,7 @@ class Agenda:
 
     days: tuple[tuple[int, ...], ...]
     kind: str
+    receipt: Receipt | None = field(default=None, compare=False)
 
     @property
     def gaps(self) -> tuple[int, ...]:
@@ -235,36 +421,47 @@ def read_agenda(
     if not rows:
         raise InvalidInput(f"{source}: empty agenda")
 
-    if any(_field(row, _GAP_KEYS, "", required=False) is not _MISSING for row in rows):
+    if any(_field(row, _GAP_KEYS, "", required=False) is not _MISSING for _, row in rows):
         return _agenda_of_gaps(source, rows)
     return _agenda_of_appointments(source, rows, opening, closing)
 
 
-def _agenda_of_gaps(source: Path, rows: list[dict[str, object]]) -> Agenda:
+def _agenda_of_gaps(source: Path, rows: list[tuple[int, dict[str, object]]]) -> Agenda:
     per_day: dict[str, list[int]] = {}
-    for index, row in enumerate(rows, start=2):
-        where = f"{source}:row {index}"
+    for line, row in rows:
+        where = f"{source}:row {line}"
         gap = _int(_field(row, _GAP_KEYS, f"{where} gap"), f"{where} gap_min")
         if gap < 0:
             raise InvalidInput(f"{where}: negative free span {gap}")
         date = _field(row, _DATE_KEYS, f"{where} fecha", required=False)
         per_day.setdefault("" if date is _MISSING else str(date), []).append(gap)
     days = tuple(tuple(per_day[key]) for key in sorted(per_day))
-    return Agenda(days=days, kind="gaps")
+    # A free span is free time by definition: there is no row to cancel here, so a
+    # status column is not read and the identity holds with zero cancellations.
+    receipt = Receipt(source=source.name, kind="gaps", rows_read=len(rows), rows_active=len(rows))
+    return Agenda(days=days, kind="gaps", receipt=receipt)
 
 
 def _agenda_of_appointments(
     source: Path,
-    rows: list[dict[str, object]],
+    rows: list[tuple[int, dict[str, object]]],
     opening: object,
     closing: object,
 ) -> Agenda:
+    """Appointments minus cancellations, turned into free spans day by day.
+
+    A cancelled or no-show row still declares the day's window and still has to be
+    a valid interval -- it is a real record of a real day -- but it does not block:
+    its span returns to the pool. Dropping it instead would be the same silence in
+    the other direction, so it is counted and published.
+    """
     global_open = None if opening is None else clock(opening, "--open")
     global_close = None if closing is None else clock(closing, "--close")
     windows: dict[str, tuple[int, int]] = {}
     spans: dict[str, list[tuple[int, int]]] = {}
-    for index, row in enumerate(rows, start=2):
-        where = f"{source}:row {index}"
+    cancelled = 0
+    for line, row in rows:
+        where = f"{source}:row {line}"
         date = _field(row, _DATE_KEYS, f"{where} fecha", required=False)
         key = "" if date is _MISSING else str(date)
         row_open = _field(row, _OPEN_KEYS, f"{where} apertura", required=False)
@@ -296,12 +493,16 @@ def _agenda_of_appointments(
                 f"{where}: day {key or '(single)'} declares two different windows "
                 f"{known} and {(day_open, day_close)}"
             )
+        status = _field(row, _STATUS_KEYS, f"{where} estado", required=False)
+        if status is not _MISSING and _fold(str(status)) in _CANCELLED:
+            cancelled += 1
+            continue
         spans.setdefault(key, []).append((start, end))
 
     days: list[tuple[int, ...]] = []
-    for key in sorted(spans):
+    for key in sorted(windows):
         day_open, day_close = windows[key]
-        booked = sorted(spans[key])
+        booked = sorted(spans.get(key, ()))
         free: list[int] = []
         cursor = day_open
         for start, end in booked:
@@ -313,4 +514,11 @@ def _agenda_of_appointments(
             cursor = end
         free.append(day_close - cursor)
         days.append(tuple(free) if any(g > 0 for g in free) else (0,))
-    return Agenda(days=tuple(days), kind="appointments")
+    receipt = Receipt(
+        source=source.name,
+        kind="appointments",
+        rows_read=len(rows),
+        rows_active=len(rows) - cancelled,
+        rows_cancelled=cancelled,
+    )
+    return Agenda(days=tuple(days), kind="appointments", receipt=receipt)
