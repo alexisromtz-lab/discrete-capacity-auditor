@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "discrete-capacity-auditor"
-version = "0.2.0"
+version = "0.2.1"
 description = "Exact integer capacity audit for appointment businesses: numerical-semigroup feasibility, integer revenue knapsack, and delay absorption rate."
 readme = "README.md"
 requires-python = ">=3.11"
