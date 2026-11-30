@@ -226,7 +226,7 @@ def render_html(
     )
     levers = (
         "<table><thead><tr><th>Palanca</th><th>Minutos</th>"
-        "<th>Ingreso por jornada</th></tr></thead><tbody>"
+        "<th>Techo de ingreso por jornada</th></tr></thead><tbody>"
         "<tr class=\"win\"><td>Compactar la agenda: resecuenciar citas ya vendidas</td>"
         f"<td>{compact} min</td><td>{lever_money}</td></tr>"
         "<tr><td>Rellenar: añadir una duración al menú</td>"
@@ -281,7 +281,9 @@ def render_html(
 {levers}
 <p class="legend">{today_note} Compactar es una <b>cota</b>: supone que toda la masa
 libre de cada jornada puede hacerse contigua resecuenciando citas que ya están vendidas,
-sin subir una sola tarifa. Rellenar exige una decisión de menú y una duración nueva.</p>
+sin subir una sola tarifa. Los pesos de esa fila son el valor de los minutos que hoy no
+caben en ningún servicio, no caja: para cobrarlos hace falta que llegue la demanda.
+Rellenar exige una decisión de menú y una duración nueva.</p>
 
 <h2>Qué cambiaría cada duración añadida</h2>
 {table}

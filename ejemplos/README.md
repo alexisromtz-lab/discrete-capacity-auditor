@@ -41,7 +41,9 @@ canchas multiplica por cuatro, y eso lo dice el dueño, no el informe.
 | barbería, 1 silla | 6 | 2220 | 150 min | 1 350 |
 | spa/pilates, 1 cabina | 5 | 2080 | 420 min | 5 950 |
 
-La columna de dinero sale **sólo** de las tarifas que la hoja cotiza. La sesión de
+La columna de dinero es un **techo**: sale sólo de las tarifas que la hoja cotiza y
+supone que los minutos muertos, ya contiguos, se venden. Es el valor de lo que hoy
+no cabe en ningún servicio, no la caja de la semana. La sesión de
 90 min del spa está deliberadamente sin precio: el informe publica que queda
 fuera del ingreso en vez de imputarle un promedio.
 
