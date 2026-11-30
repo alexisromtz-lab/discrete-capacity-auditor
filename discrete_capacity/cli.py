@@ -3,8 +3,11 @@
 Exit codes
 ----------
 0  the measurement was produced
-1  the input was rejected (bad catalog, gap, service or percentile)
+1  the input was rejected (bad catalog, gap, service, sheet or percentile)
 2  the self-test failed: the instrument itself is wrong, not the input
+
+A malformed tariff sheet or agenda is a rejected *input* (RC 1), never a partial
+audit: RC 2 is reserved for the instrument contradicting itself.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from . import (
     shape,
     structural_floor,
 )
+from .ingest import read_agenda, read_menu
 from .report import render_html
 from .semigroup import DAY_MINUTES
 
@@ -65,6 +69,50 @@ def _services(text: str) -> tuple[tuple[int, int], ...]:
     return tuple(pairs)
 
 
+def _resolve_menu(args: argparse.Namespace) -> tuple[tuple[int, ...], tuple[tuple[int, int], ...]]:
+    """Catalog and quoted prices, from a sheet and/or the manual flags.
+
+    ``--catalog`` wins over the sheet for the durations, but may not add a
+    duration the sheet does not list: two sources for one catalog diverge.
+    An unpriced duration stays in the catalog and simply carries no rate, so the
+    revenue layer never sees a number the sheet did not quote.
+
+    ``--services`` merges over the sheet one rate at a time (the flag wins for the
+    duration it names) and may quote a duration the menu does not sell yet: that is
+    how a candidate gets a hypothetical price without being added to the catalog.
+    """
+    menu = read_menu(args.menu) if args.menu else None
+    if args.catalog:
+        catalog = _catalog(args.catalog)
+        if menu is not None:
+            extra = sorted(set(catalog) - set(menu.catalog))
+            if extra:
+                raise InvalidInput(
+                    f"--catalog lists durations the menu does not: {extra}"
+                )
+    elif menu is not None:
+        catalog = menu.catalog
+    else:
+        raise InvalidInput("declare --catalog or --menu: there is no catalog to audit")
+    sheet = dict(menu.prices) if menu is not None else {}
+    if args.services:
+        sheet.update(dict(_services(args.services)))
+    return catalog, tuple(sorted(sheet.items()))
+
+
+def _resolve_agenda(args: argparse.Namespace) -> tuple[tuple[int, ...], tuple[tuple[int, ...], ...]]:
+    """Free gaps and their day grouping: one agenda, declared once."""
+    if args.agenda and args.gaps:
+        raise InvalidInput("declare --gaps or --agenda, not both: one agenda, one subject")
+    if args.agenda:
+        agenda = read_agenda(args.agenda, args.open_time, args.close_time)
+        return agenda.gaps, agenda.days
+    if args.gaps:
+        gaps = _ints(args.gaps)
+        return gaps, (gaps,)
+    raise InvalidInput("declare --gaps or --agenda: there is no day to audit")
+
+
 def _emit(payload: object) -> None:
     print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False))
 
@@ -85,8 +133,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_res.add_argument("--gaps", required=True)
 
     p_day = sub.add_parser("day", help="day-level accounting over a multiset of gaps")
-    p_day.add_argument("--catalog", required=True)
-    p_day.add_argument("--gaps", required=True)
+    p_day.add_argument("--catalog", default=None)
+    p_day.add_argument("--gaps", default=None)
+    p_day.add_argument("--menu", default=None, help="tariff sheet (.csv/.json)")
+    p_day.add_argument("--agenda", default=None, help="appointment or free-span sheet")
+    p_day.add_argument("--open", dest="open_time", default=None, help="opening HH:MM or minutes")
+    p_day.add_argument("--close", dest="close_time", default=None, help="closing HH:MM or minutes")
     p_day.add_argument("--services", default=None, help="duration:price pairs")
 
     p_rev = sub.add_parser("revenue", help="unbounded integer revenue knapsack")
@@ -99,8 +151,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_des.add_argument("--candidates", required=True)
 
     p_rep = sub.add_parser("report", help="one-page HTML audit (deterministic, no network)")
-    p_rep.add_argument("--catalog", required=True)
-    p_rep.add_argument("--gaps", required=True)
+    p_rep.add_argument("--catalog", default=None)
+    p_rep.add_argument("--gaps", default=None)
+    p_rep.add_argument("--menu", default=None, help="tariff sheet (.csv/.json)")
+    p_rep.add_argument("--agenda", default=None, help="appointment or free-span sheet")
+    p_rep.add_argument("--open", dest="open_time", default=None, help="opening HH:MM or minutes")
+    p_rep.add_argument("--close", dest="close_time", default=None, help="closing HH:MM or minutes")
     p_rep.add_argument("--services", default=None, help="duration:price pairs")
     p_rep.add_argument("--candidates", default="", help="durations a menu could add")
     p_rep.add_argument("--currency", default="MXN")
@@ -161,8 +217,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "day":
-            services = _services(args.services) if args.services else None
-            _emit(day_report(_catalog(args.catalog), _ints(args.gaps), services))
+            catalog, prices = _resolve_menu(args)
+            gaps, days = _resolve_agenda(args)
+            _emit(day_report(catalog, gaps, prices or None, days))
             return 0
 
         if args.command == "revenue":
@@ -194,13 +251,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "report":
+            catalog, prices = _resolve_menu(args)
+            gaps, days = _resolve_agenda(args)
             page = render_html(
-                _catalog(args.catalog),
-                _ints(args.gaps),
-                _services(args.services) if args.services else None,
+                catalog,
+                gaps,
+                prices or None,
                 _ints(args.candidates) if args.candidates else (),
                 currency=args.currency,
                 title=args.title,
+                days=days,
             )
             if args.out:
                 with open(args.out, "w", encoding="utf-8") as handle:

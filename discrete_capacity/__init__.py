@@ -20,7 +20,14 @@ from .absorption import (
     slacks,
     zero_wait_slack,
 )
-from .day import actual_residue, day_report, recoverable_minutes, structural_floor
+from .day import (
+    actual_residue,
+    compact_minutes,
+    compact_revenue,
+    day_report,
+    recoverable_minutes,
+    structural_floor,
+)
 from .design import (
     Candidate,
     collapse_duration,
@@ -37,6 +44,7 @@ from .revenue import (
     revenue_per_minute,
     revenue_table,
 )
+from .ingest import Agenda, Menu, clock, read_agenda, read_menu
 from .report import render_html
 from .semigroup import (
     DAY_MINUTES,
@@ -58,8 +66,10 @@ from .semigroup import (
 
 __all__ = [
     "DAY_MINUTES",
+    "Agenda",
     "Appointment",
     "Candidate",
+    "Menu",
     "InvalidInput",
     "Shape",
     "absorption_fraction",
@@ -69,7 +79,10 @@ __all__ = [
     "catalog_key",
     "chains",
     "clean_services",
+    "clock",
     "collapse_duration",
+    "compact_minutes",
+    "compact_revenue",
     "day_delta",
     "day_report",
     "dead_gaps",
@@ -82,6 +95,8 @@ __all__ = [
     "phantom_mass",
     "rank",
     "ranked",
+    "read_agenda",
+    "read_menu",
     "recoverable_minutes",
     "relative_absorption",
     "render_html",
@@ -100,4 +115,4 @@ __all__ = [
     "zero_wait_slack",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

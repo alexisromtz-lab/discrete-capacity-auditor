@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import random
 import sys
+import tempfile
 from fractions import Fraction
+from pathlib import Path
 
 from .absorption import (
     Appointment,
@@ -17,8 +19,9 @@ from .absorption import (
     epsilon_from_observations,
     zero_wait_slack,
 )
-from .day import actual_residue, recoverable_minutes, structural_floor
+from .day import actual_residue, compact_minutes, compact_revenue, recoverable_minutes, structural_floor
 from .design import dominates, measure, verify_collapse
+from .ingest import read_agenda, read_menu
 from .revenue import revenue_max
 from .semigroup import (
     InvalidInput,
@@ -173,6 +176,67 @@ def run() -> int:
     check(isinstance(zero_wait_slack(citas), int), "slack must be an int")
     check(absorption_rate(citas, 10) is not None, "absorption present")
 
+    # 11. The sheets: an empty rate stays unpriced, and a fraction is refused, not rounded.
+    with tempfile.TemporaryDirectory() as tmp:
+        sheet = Path(tmp) / "menu.csv"
+        sheet.write_text(
+            "servicio,duracion_min,precio\n"
+            "Sesion 60,60,600\n"
+            "Sesion 75,75,\n"
+            "Sesion 120,120,1200.00\n",
+            encoding="utf-8",
+        )
+        menu = read_menu(sheet)
+        check(menu.catalog == (60, 75, 120), "menu catalog must be the listed durations")
+        check(menu.prices == ((60, 600), (120, 1200)), "only quoted rates enter the price map")
+        check(menu.unpriced == (75,), "a blank rate is unpriced, never zero, never an average")
+        check(75 not in menu.price_map, "the unpriced duration must carry no rate at all")
+        bad = Path(tmp) / "bad.csv"
+        bad.write_text("duracion_min,precio\n60,600.50\n", encoding="utf-8")
+        try:
+            read_menu(bad)
+        except InvalidInput:
+            checks += 1
+        else:
+            failures.append("a fractional price must be rejected, not rounded")
+
+        agenda_sheet = Path(tmp) / "agenda.csv"
+        agenda_sheet.write_text(
+            "fecha,inicio,fin\n"
+            "2026-11-02,09:00,10:00\n"
+            "2026-11-02,10:40,11:00\n"
+            "2026-11-03,10:00,11:00\n",
+            encoding="utf-8",
+        )
+        agenda = read_agenda(agenda_sheet, "09:00", "12:00")
+        check(agenda.days == ((0, 40, 60), (60, 60)), "appointments become per-day free spans")
+        check(agenda.total_minutes == 220, "free minutes must be the declared day minus bookings")
+        try:
+            read_agenda(agenda_sheet)
+        except InvalidInput:
+            checks += 1
+        else:
+            failures.append("appointments without an opening window must be rejected")
+
+    # 12. Compaction is bounded inside a day and never loses money or minutes.
+    check(compact_minutes(studio.catalog, (day,)) == recoverable_minutes(studio.catalog, day),
+          "one declared day must reproduce the old compaction bound")
+    split = compact_minutes(studio.catalog, ((50,), (110,)))
+    merged = recoverable_minutes(studio.catalog, (50, 110))
+    check(split == 0, "two days of 50 and 110 minutes have nothing compactable inside them")
+    check(merged > split, "merging days must inflate the bound, which is why it is not used")
+    check(compact_revenue(((60, 600), (75, 750), (120, 1200)), ((50,), (110,)))[0] == 750,
+          "one 75-minute sale is possible across the two separate days")
+    for _ in range(200):
+        agenda_days = tuple(
+            tuple(rng.randint(0, 240) for _ in range(rng.randint(1, 5)))
+            for _ in range(rng.randint(1, 3))
+        )
+        check(compact_minutes(studio.catalog, agenda_days) >= 0,
+              f"compaction must never be negative for {agenda_days}")
+        before, after = compact_revenue(((60, 600), (75, 750), (120, 1200)), agenda_days)
+        check(after >= before, f"compaction must never lose money for {agenda_days}")
+
     if failures:
         print(f"SELF-TEST FAILED: {len(failures)} of {checks} checks", file=sys.stderr)
         for item in failures[:20]:
@@ -184,6 +248,7 @@ def run() -> int:
         f"{checks} checks · brute-force agreement on 20 random catalogs · "
         "residue({30,45},50)==5 · collapse theorem verified over 0..1440 · "
         "dead count is min(C), not the catalog · "
-        "feasibility != revenue · empty denominator is None"
+        "feasibility != revenue · empty denominator is None · "
+        "blank rate stays unpriced · compaction bounded per day, never negative"
     )
     return 0
