@@ -17,7 +17,7 @@ import html
 from typing import Iterable, Sequence
 
 from .day import _gaps as validated_gaps
-from .day import actual_residue, structural_floor
+from .day import actual_residue, compact_minutes, compact_revenue, structural_floor
 from .design import measure, rank
 from .revenue import revenue_max
 from .semigroup import (
@@ -98,8 +98,15 @@ def render_html(
     candidates: Sequence[int] = (),
     currency: str = "MXN",
     title: str = "Auditoría de capacidad",
+    days: Sequence[Sequence[int]] | None = None,
 ) -> str:
-    """Render the whole audit as one inert HTML document (no script, no network)."""
+    """Render the whole audit as one inert HTML document (no script, no network).
+
+    ``days`` groups the gaps by the day they belong to. Compaction is bounded
+    inside a day, so the day grouping is part of the measurement, not a display
+    detail: merging Monday and Tuesday into one contiguous pool would publish a
+    bound for a business that cannot exist. One undivided list is one day.
+    """
     key = catalog_key(catalog)
     values = validated_gaps(gaps)
     currency = html.escape(currency, quote=False)
@@ -107,7 +114,11 @@ def render_html(
     info = shape(key)
     lost = actual_residue(key, values)
     sellable = total - lost
-    floor = structural_floor(key, values)
+    declared = tuple(validated_gaps(day) for day in days) if days is not None else (values,)
+    if not declared:
+        raise InvalidInput("empty agenda: no day to account for")
+    floor = sum(structural_floor(key, day) for day in declared)
+    compact = compact_minutes(key, declared)
     services = tuple(services) if services else None
     price_of = dict(services) if services else {}
     # Today's revenue uses the prices of the durations actually offered; a tariff
@@ -115,6 +126,9 @@ def render_html(
     priced_now = tuple((d, p) for d, p in (services or ()) if d in key)
     today = _day_revenue(priced_now, values) if priced_now else None
 
+    # A candidate is by construction a duration the menu does not sell, so an
+    # unquoted one is outside the menu, not a quoted service missing its rate.
+    outside = "FUERA DEL MENÚ"
     ordered = rank(measure(key, values, c) for c in candidates if c not in key)
     rows = []
     for index, cand in enumerate(ordered):
@@ -124,7 +138,7 @@ def render_html(
             money = _money(after, currency)
             gain = f"{after - today:+,}".replace(",", " ") + f" {currency}"
         else:
-            money = gain = "NO_COTIZADO"
+            money = gain = outside
         delta_minutes = cand.usable_minutes - sellable
         cells = [
             f"{cand.duration} min",
@@ -146,7 +160,7 @@ def render_html(
     table = (
         "<table><thead><tr>"
         "<th>Duración añadida</th><th>mcd</th><th>Minutos vendibles</th>"
-        "<th>Δ minutos</th><th>Residuo máximo</th><th>Ingreso/día</th><th>Δ ingreso</th>"
+        "<th>Δ minutos</th><th>Residuo máximo</th><th>Ingreso/agenda</th><th>Δ ingreso</th>"
         "</tr></thead><tbody>"
         + "".join(rows)
         + "</tbody></table>"
@@ -156,10 +170,15 @@ def render_html(
 
     live_tenths = _tenths(sellable, total)
     dead_tenths = 1000 - live_tenths
+    scope = (
+        "por jornada declarada"
+        if len(declared) == 1
+        else f"por las {len(declared)} jornadas declaradas"
+    )
     if today is not None:
         money_note = (
             '<p class="legend">Ingreso de hoy, con las tarifas del catálogo actual: '
-            f"<b>{_money(today, currency)}</b> por jornada declarada.</p>"
+            f"<b>{_money(today, currency)}</b> {scope}.</p>"
         )
     elif price_of:
         money_note = (
@@ -168,11 +187,58 @@ def render_html(
         )
     else:
         money_note = ""
+    unpriced = tuple(d for d in key if d not in price_of)
+    if today is not None and unpriced:
+        missing = ", ".join(f"{d} min" for d in unpriced)
+        money_note += (
+            '<p class="legend">Sin tarifa en la hoja: <b>'
+            f"{missing}</b>. Queda fuera del ingreso de hoy y del dinero de compactar: "
+            "no se estima.</p>"
+        )
+    if today is not None:
+        money_note += (
+            '<p class="legend">Ingreso/agenda es un <b>techo</b>: supone que todo minuto '
+            "libre se vende al mejor mix del catálogo. No es la caja de hoy.</p>"
+        )
+        as_it_stands, compacted = compact_revenue(priced_now, declared)
+        lever_money = _money(compacted - as_it_stands, currency)
+        today_note = (
+            f"Hoy, con cada hueco llenado por separado ({scope}): "
+            f"<b>{_money(as_it_stands, currency)}</b>; con la masa libre contigua: "
+            f"<b>{_money(compacted, currency)}</b>."
+        )
+    else:
+        lever_money = "NO_COTIZADO"
+        today_note = (
+            "Sin tarifa cotizada para las duraciones del catálogo, el dinero de la "
+            "palanca de compactación queda <b>NO_COTIZADO</b>."
+        )
     winner = ordered[0] if ordered else None
+    fill_minutes = f"{winner.usable_minutes - sellable} min" if winner else "—"
+    fill_money = (
+        _money(
+            _day_revenue(priced_now + ((winner.duration, price_of[winner.duration]),), values)
+            - today,
+            currency,
+        )
+        if winner and today is not None and winner.duration in price_of
+        else "FUERA DEL MENÚ"
+    )
+    levers = (
+        "<table><thead><tr><th>Palanca</th><th>Minutos</th>"
+        "<th>Ingreso por jornada</th></tr></thead><tbody>"
+        "<tr class=\"win\"><td>Compactar la agenda: resecuenciar citas ya vendidas</td>"
+        f"<td>{compact} min</td><td>{lever_money}</td></tr>"
+        "<tr><td>Rellenar: añadir una duración al menú</td>"
+        f"<td>{fill_minutes}</td><td>{fill_money}</td></tr>"
+        "</tbody></table>"
+    )
     verdict = (
         f"La primera fila es la que más minutos vendibles recupera: "
         f"añadir <b>{winner.duration} min</b> sube el aprovechamiento de "
-        f"{_pct(sellable, total)} a {_pct(winner.usable_minutes, total)}."
+        f"{_pct(sellable, total)} a {_pct(winner.usable_minutes, total)}. "
+        "<b>mcd</b> es el máximo común divisor del catálogo con esa duración "
+        "añadida: la rejilla más fina que el menú puede llenar."
         if winner
         else "Declara duraciones candidatas para ver qué añadir al catálogo."
     )
@@ -188,7 +254,8 @@ def render_html(
 <p class="eyebrow">Aritmética entera exacta · sin estimaciones</p>
 <h1>{html.escape(title)}</h1>
 <p class="sub">Catálogo <b>{', '.join(str(c) for c in key)} min</b> · mínimo del catálogo
-<b>{info.minimum_block} min</b> · <b>{total} min</b> libres en <b>{len(values)}</b> huecos</p>
+<b>{info.minimum_block} min</b> · <b>{total} min</b> libres en <b>{len(values)}</b> huecos
+· <b>{len(declared)}</b> jornada{'s' if len(declared) != 1 else ''}</p>
 </header>
 
 <section class="grid">
@@ -199,8 +266,8 @@ def render_html(
 <p class="v">{lost}<small> min</small></p>
 <p class="n">{_pct(lost, total)} que ningún servicio llena</p></div>
 <div class="card amber"><p class="k">Recuperable compactando</p>
-<p class="v">{lost - floor}<small> min</small></p>
-<p class="n">sin vender una sola cita más</p></div>
+<p class="v">{compact}<small> min</small></p>
+<p class="n">sin vender una sola cita más · cota</p></div>
 <div class="card"><p class="k">Techo estructural</p>
 <p class="v">{floor}<small> min</small></p>
 <p class="n">residuo si la jornada fuera contigua</p></div>
@@ -210,6 +277,12 @@ def render_html(
 ><i class="dead" style="width:{dead_tenths // 10}.{dead_tenths % 10}%"></i></div>
 <p class="legend">{sellable} min vendibles · {lost} min muertos · sobre {total} min libres</p>
 
+<h2>Dos palancas, medidas por separado</h2>
+{levers}
+<p class="legend">{today_note} Compactar es una <b>cota</b>: supone que toda la masa
+libre de cada jornada puede hacerse contigua resecuenciando citas que ya están vendidas,
+sin subir una sola tarifa. Rellenar exige una decisión de menú y una duración nueva.</p>
+
 <h2>Qué cambiaría cada duración añadida</h2>
 {table}
 {money_note}
@@ -218,13 +291,16 @@ def render_html(
 <h2>Qué no mide este informe</h2>
 <ul>
 <li><b>Demanda.</b> Cuánto se vende no se estima aquí: se mide aparte o no se mide.</li>
-<li><b>Precio sin cotizar.</b> Una duración sin precio en el catálogo de tarifas
-aparece como <b>NO_COTIZADO</b>: no se rellena el hueco con un número.</li>
-<li><b>Agenda real.</b> Los minutos libres son la jornada declarada en esta hoja,
-no una agenda de cliente. La demanda que nunca se convirtió en cita es otra medición.</li>
+<li><b>Precio sin cotizar.</b> Una duración que la hoja lista sin precio aparece como
+<b>NO_COTIZADO</b> y una que el menú no vende como <b>FUERA DEL MENÚ</b>: en ningún caso
+se rellena el hueco con un número.</li>
+<li><b>Demanda que no llegó a ser cita.</b> La agenda declarada mide lo que está
+vendido y lo que quedó libre; el cliente que nunca reservó no aparece aquí y no se estima.</li>
 <li><b>Ingreso.</b> Es un knapsack entero por hueco con las tarifas dadas; no incluye
 ausencias, overbooking ni tarifa dinámica. Capacidad y dinero son capas distintas y
 no se suman.</li>
+<li><b>Compactación entre días.</b> La cota se mide dentro de cada jornada declarada
+y se suma: un hueco del lunes no absorbe un hueco del martes.</li>
 <li><b>Residuo <i>vs.</i> conteo.</b> Los {dead_span(key, min(values), max(values))} largos
 100 % muertos del rango medido son una función de {info.minimum_block} min, no del
 resto del catálogo; el número sensible al menú es la masa de residuo,

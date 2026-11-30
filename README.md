@@ -132,14 +132,37 @@ pricing question the knapsack answers only when the price is supplied.
 ## 4. Accounting layers, never summed
 
 ```
-actual_residue    = sum of per-gap residues      (minutes lost if nobody moves the agenda)
-structural_floor  = residue of the total free time (optimistic: all gaps made contiguous)
+actual_residue    = sum of per-gap residues                    (nobody moves the agenda)
+structural_floor  = sum over days of residue(that day's total)  (each day made contiguous)
 recoverable       = actual_residue - structural_floor
 ```
 
 `recoverable` is what pure compaction returns without selling a single extra
 appointment. `residue` is subadditive, so it is never negative — a negative value
 would be an instrument defect, not a property of the day.
+
+### Compaction is bounded inside a day
+
+Free minutes are grouped by the day they occur on, and the bound is computed
+**per day and then summed** (`compact_minutes`). It is never computed over the
+merged pool: a free gap on Monday cannot absorb a free gap on Tuesday, so a bound
+that merges them describes a business that does not exist. The difference is not
+cosmetic:
+
+| agenda, `C = {60, 75, 120}` | per day | merged |
+|---|---|---|
+| `((50,), (110,))` | **0** min | 75 min |
+
+Nothing can be compacted inside a 50-minute day or a 110-minute day, while the
+merged 160 minutes look almost whole. One undivided list of gaps is one day, so
+the old single-day bound is the `n = 1` case of the same function.
+
+The same split holds for money (`compact_revenue`): `V(sum of a day)` versus
+`sum of V(gap)`, both exact integer knapsacks of §3. The gap between them is what
+resequencing already-booked appointments returns **without touching a single
+rate** — the palanca an owner can pull this week, as opposed to adding a service
+to the menu. It is published as a bound, never as a promise: it assumes every
+booked appointment can in fact be moved.
 
 Note the direction of the last column above: improving the catalog *reduces*
 `recoverable` (225 → 30) while *increasing* usable time (135 → 330). The two
@@ -175,8 +198,67 @@ discrete-capacity-auditor absorb  --appointments day.json --epsilon 10 --close 6
 discrete-capacity-auditor report  --catalog 60,75,120 --gaps 50,35,20,110,25,45,70,15 \
                                   --services 60:600,75:750,120:1200,15:250 \
                                   --candidates 15,20,30,45,90 --out audit.html
+discrete-capacity-auditor report  --menu menu.csv --agenda agenda.csv \
+                                  --open 09:00 --close 20:00 --out audit.html
 discrete-capacity-auditor --self-test
 ```
+
+### Sheets: the two files a studio already exports
+
+`--menu` and `--agenda` read `.csv` or `.json` with the standard library only, and
+accept the same values as the manual flags. Nothing is required to change for
+existing callers: `--catalog`, `--gaps` and `--services` keep working, and a
+flat list of gaps is one declared day.
+
+| file | required columns | optional |
+|---|---|---|
+| menu | `duracion_min`, `precio` | `servicio` |
+| agenda, free spans | `gap_min` | `fecha` |
+| agenda, appointments | `inicio`, `fin` | `fecha`, `apertura`, `cierre` |
+
+English headers (`duration_min`, `price`, `gap`, `start`, `end`, `date`, `open`,
+`close`) are read too. Semantics that are decisions, not conveniences:
+
+* **A blank price is `NO_COTIZADO`.** The duration stays in the catalog because
+  it is bookable; it carries no rate, so the revenue layer never learns a number
+  the sheet did not quote. A zero, an average or a neighbour's rate would all be
+  invented money. The report names every sold duration that has no rate, so a
+  revenue figure never silently omits a service the studio offers.
+* **`FUERA DEL MENÚ` is a different fact.** A candidate duration is by
+  construction one the menu does not sell, so it is never `NO_COTIZADO`: nothing
+  is missing from the sheet, the service simply does not exist yet.
+* **`--services` merges over the sheet one rate at a time** (the flag wins for the
+  duration it names) and may quote a duration the menu does not sell. That is how
+  a candidate gets a hypothetical price without being added to the catalog: its
+  rate prices the candidate's own gain and never today's revenue. A rate never
+  adds a duration — the catalog comes from the sheet or from `--catalog`.
+* **A fractional price is rejected, not rounded.** `600.00` is accepted; `600.50`
+  raises `InvalidInput`. Rounding a rate is the owner's decision at the source.
+* **One duration, two rates** is rejected: two rates for one duration is not a
+  sheet.
+* **Appointments need an opening window** (`--open`/`--close`, or `apertura`/
+  `cierre` per row, which wins because it is more specific). Overlaps, windows
+  that differ inside one day, and appointments outside the declared day are all
+  rejected rather than silently repaired.
+* A day with no free minute is reported as `(0,)`: a full day is a fact, and the
+  residue of nothing is zero.
+
+A malformed sheet is a rejected *input* (RC 1). RC 2 stays reserved for the
+instrument contradicting itself.
+
+Three worked examples with sheets, agendas and the audit they produce live in
+[`ejemplos/`](ejemplos/README.md); `tests/test_ejemplos.py` fails if any of them
+stops matching the shipped code.
+
+### Running without PyPI
+
+```
+uvx --from git+https://github.com/alexisromtz-lab/discrete-capacity-auditor discrete-capacity --self-test
+```
+
+Both `discrete-capacity-auditor` and `discrete-capacity` are declared in
+`[project.scripts]`, so the audit runs from a clean machine without a registry
+round trip.
 
 All commands emit JSON except `report`, which writes one HTML document — to
 stdout, or to `--out`. Exit codes: `0` measurement produced, `1` input rejected
@@ -199,8 +281,8 @@ than estimated.
 ## 7. Verification
 
 ```
-python -m discrete_capacity --self-test      # 5189 checks, RC 0
-python -m unittest discover -s tests -t .    # 70 tests
+python -m discrete_capacity --self-test      # 5601 checks, RC 0
+python -m unittest discover -s tests -t .    # 102 tests
 ```
 
 The self-test compares the Apery machinery against an **independent brute force**
@@ -209,7 +291,9 @@ collapse theorem over `0..1440`, and pins the falsifiers named above:
 `r(50, {30,45}) == 5`, `r(g) == g` for `g in [15,29]`, `r(g) == g mod 15` for
 `g >= 30`, `dead_span` against enumeration on four windows, feasibility `!=`
 revenue under a promotion, and `None` (not `0`) for an empty transition
-denominator.
+denominator. It also pins the sheet readers (a blank rate stays unpriced, a
+fractional rate is refused) and the compaction bound (`>= 0` for minutes and for
+money over 200 random agendas, and days never merged).
 
 The report has its own file because it makes a promise the engine does not: same
 inputs, same bytes, no script in the output, and today's revenue computed only
@@ -222,6 +306,11 @@ from durations the menu actually sells.
 * The catalog in §2 comes from a product seed fixture; production catalogs and
   the demand that never became an appointment are separate measurements, and
   neither is included here.
+* The compaction bound assumes booked appointments can be resequenced. It is a
+  ceiling, not a plan: the friction of moving a sold appointment is not measured
+  here.
+* Demand is never estimated. A converted appointment and a lost customer are
+  different measurements, and only the first one is in the sheets.
 
 ## License
 

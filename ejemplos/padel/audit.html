@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Auditoría de capacidad</title>
+<style>
+:root{--ink:#fafafa;--dim:#a1a1aa;--bg:#18181b;--card:#27272a;--line:#3f3f46;
+      --amber:#fbbf24;--cyan:#22d3ee;--dead:#52525b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+     font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+     -webkit-font-smoothing:antialiased}
+main{max-width:60rem;margin:0 auto;padding:3rem 1.5rem 4rem}
+.eyebrow{color:var(--cyan);font-size:.75rem;letter-spacing:.18em;text-transform:uppercase;margin:0 0 .75rem}
+h1{font-size:2rem;line-height:1.15;margin:0 0 .5rem;letter-spacing:-.02em}
+.sub{color:var(--dim);margin:0 0 2.5rem}
+.sub b{color:var(--ink);font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:1px;
+      background:var(--line);border:1px solid var(--line);margin:0 0 2rem}
+.card{background:var(--card);padding:1.25rem}
+.card .k{color:var(--dim);font-size:.75rem;letter-spacing:.1em;text-transform:uppercase;margin:0 0 .5rem}
+.card .v{font-size:2.25rem;font-weight:700;letter-spacing:-.03em;margin:0}
+.card .v small{font-size:.875rem;font-weight:500;color:var(--dim);letter-spacing:0}
+.card .n{color:var(--dim);font-size:.8125rem;margin:.5rem 0 0}
+.amber .v{color:var(--amber)}.cyan .v{color:var(--cyan)}
+.bar{display:flex;height:12px;border:1px solid var(--line);margin:0 0 .5rem}
+.bar i{display:block;height:100%}
+.bar .live{background:var(--amber)}.bar .dead{background:var(--dead)}
+.legend{color:var(--dim);font-size:.8125rem;margin:0 0 2.5rem}
+h2{font-size:1.125rem;margin:2.5rem 0 1rem;letter-spacing:-.01em}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th{text-align:right;font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;
+   color:var(--dim);font-weight:600;padding:.5rem .75rem;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}
+td{text-align:right;padding:.65rem .75rem;border-bottom:1px solid var(--line);font-size:.9375rem}
+tr.win td{color:var(--amber);font-weight:600}
+td.none{color:var(--dim);font-style:italic}
+ul{color:var(--dim);font-size:.875rem;margin:0;padding-left:1.25rem}
+li{margin:.35rem 0}
+li b{color:var(--ink);font-weight:600}
+footer{margin-top:3rem;padding-top:1.25rem;border-top:1px solid var(--line);
+       color:var(--dim);font-size:.75rem}
+</style>
+<main>
+<header>
+<p class="eyebrow">Aritmética entera exacta · sin estimaciones</p>
+<h1>Auditoría de capacidad</h1>
+<p class="sub">Catálogo <b>60, 90, 120 min</b> · mínimo del catálogo
+<b>60 min</b> · <b>2700 min</b> libres en <b>26</b> huecos
+· <b>5</b> jornadas</p>
+</header>
+
+<section class="grid">
+<div class="card cyan"><p class="k">Vendible hoy</p>
+<p class="v">2580<small> min</small></p>
+<p class="n">95.6% del tiempo libre</p></div>
+<div class="card"><p class="k">Muerto hoy</p>
+<p class="v">120<small> min</small></p>
+<p class="n">4.4% que ningún servicio llena</p></div>
+<div class="card amber"><p class="k">Recuperable compactando</p>
+<p class="v">120<small> min</small></p>
+<p class="n">sin vender una sola cita más · cota</p></div>
+<div class="card"><p class="k">Techo estructural</p>
+<p class="v">0<small> min</small></p>
+<p class="n">residuo si la jornada fuera contigua</p></div>
+</section>
+
+<div class="bar"><i class="live" style="width:95.6%"></i
+><i class="dead" style="width:4.4%"></i></div>
+<p class="legend">2580 min vendibles · 120 min muertos · sobre 2700 min libres</p>
+
+<h2>Dos palancas, medidas por separado</h2>
+<table><thead><tr><th>Palanca</th><th>Minutos</th><th>Ingreso por jornada</th></tr></thead><tbody><tr class="win"><td>Compactar la agenda: resecuenciar citas ya vendidas</td><td>120 min</td><td>950 MXN</td></tr><tr><td>Rellenar: añadir una duración al menú</td><td>120 min</td><td>7 800 MXN</td></tr></tbody></table>
+<p class="legend">Hoy, con cada hueco llenado por separado (por las 5 jornadas declaradas): <b>19 200 MXN</b>; con la masa libre contigua: <b>20 150 MXN</b>. Compactar es una <b>cota</b>: supone que toda la masa
+libre de cada jornada puede hacerse contigua resecuenciando citas que ya están vendidas,
+sin subir una sola tarifa. Rellenar exige una decisión de menú y una duración nueva.</p>
+
+<h2>Qué cambiaría cada duración añadida</h2>
+<table><thead><tr><th>Duración añadida</th><th>mcd</th><th>Minutos vendibles</th><th>Δ minutos</th><th>Residuo máximo</th><th>Ingreso/agenda</th><th>Δ ingreso</th></tr></thead><tbody><tr class="win"><td>30 min</td><td>30</td><td>2700</td><td>+120</td><td>29</td><td>27 000 MXN</td><td>+7 800 MXN</td></tr><tr><td>45 min</td><td>15</td><td>2580</td><td>+0</td><td>44</td><td>20 880 MXN</td><td>+1 680 MXN</td></tr></tbody></table>
+<p class="legend">Ingreso de hoy, con las tarifas del catálogo actual: <b>19 200 MXN</b> por las 5 jornadas declaradas.</p><p class="legend">Ingreso/agenda es un <b>techo</b>: supone que todo minuto libre se vende al mejor mix del catálogo. No es la caja de hoy.</p>
+<p class="legend">La primera fila es la que más minutos vendibles recupera: añadir <b>30 min</b> sube el aprovechamiento de 95.6% a 100.0%. <b>mcd</b> es el máximo común divisor del catálogo con esa duración añadida: la rejilla más fina que el menú puede llenar.</p>
+
+<h2>Qué no mide este informe</h2>
+<ul>
+<li><b>Demanda.</b> Cuánto se vende no se estima aquí: se mide aparte o no se mide.</li>
+<li><b>Precio sin cotizar.</b> Una duración que la hoja lista sin precio aparece como
+<b>NO_COTIZADO</b> y una que el menú no vende como <b>FUERA DEL MENÚ</b>: en ningún caso
+se rellena el hueco con un número.</li>
+<li><b>Demanda que no llegó a ser cita.</b> La agenda declarada mide lo que está
+vendido y lo que quedó libre; el cliente que nunca reservó no aparece aquí y no se estima.</li>
+<li><b>Ingreso.</b> Es un knapsack entero por hueco con las tarifas dadas; no incluye
+ausencias, overbooking ni tarifa dinámica. Capacidad y dinero son capas distintas y
+no se suman.</li>
+<li><b>Compactación entre días.</b> La cota se mide dentro de cada jornada declarada
+y se suma: un hueco del lunes no absorbe un hueco del martes.</li>
+<li><b>Residuo <i>vs.</i> conteo.</b> Los 60 largos
+100 % muertos del rango medido son una función de 60 min, no del
+resto del catálogo; el número sensible al menú es la masa de residuo,
+5250 min sobre ese rango, con un máximo de
+59 min en un solo hueco.</li>
+</ul>
+
+<footer>discrete-capacity-auditor · MIT · mismo insumo, mismo archivo: sin reloj,
+sin red, sin estado. Rango de residuo medido: [0, 1440] min.</footer>
+</main>
+</html>
